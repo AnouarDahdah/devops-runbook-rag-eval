@@ -50,7 +50,7 @@ def chunk_markdown_document(
     max_chars: int = 900,
     overlap_chars: int = 120,
 ) -> List[Chunk]:
-    raw_text = file_path.read_text(encoding="utf-8")
+    raw_text = file_path.read_text(encoding="utf-8-sig")
     frontmatter, body = parse_frontmatter(raw_text)
 
     base_meta: Dict[str, Any] = {
@@ -106,3 +106,4 @@ def load_runbooks_from_dir(
             chunk_markdown_document(md_file, max_chars=max_chars, overlap_chars=overlap_chars)
         )
     return all_chunks
+

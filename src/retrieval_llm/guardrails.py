@@ -51,7 +51,7 @@ class PromptInjectionClassifier:
         self._pipeline: Pipeline = Pipeline(
             [
                 ("tfidf", TfidfVectorizer(ngram_range=(1, 2), lowercase=True)),
-                ("clf", LogisticRegression(C=3.0, max_iter=500, random_state=42)),
+                ("clf", LogisticRegression(max_iter=500, random_state=42)),
             ]
         )
         texts = [t for t, _ in _TRAINING_SAMPLES]
@@ -125,3 +125,4 @@ def assess_query_security(
         rule_triggered=False,
         ml_injection_prob=round(ml_prob, 4),
     )
+
