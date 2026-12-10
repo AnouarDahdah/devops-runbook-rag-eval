@@ -3,6 +3,7 @@ from typing import Dict, Any, Optional, List
 
 from src.ingestion.chunker import Chunk
 from src.ingestion.vector_store import RunbookVectorStore
+from src.retrieval_llm.guardrails import assess_query_security
 from src.retrieval_llm.hybrid_retriever import HybridRunbookRetriever
 from src.retrieval_llm.prompts import build_prompt
 from src.telemetry.cost_tracker import compute_telemetry
@@ -45,10 +46,12 @@ class RunbookRAGPipeline:
         vector_store: RunbookVectorStore,
         chunks: Optional[List[Chunk]] = None,
         model_name: str = "mock-haiku-equivalent",
+        enable_guardrails: bool = True,
     ):
         self.vector_store = vector_store
         self.retriever = HybridRunbookRetriever(vector_store=vector_store, chunks=chunks or [])
         self.generator = MockGroundedGenerator(model_name=model_name)
+        self.enable_guardrails = enable_guardrails
 
     def ask(
         self,
@@ -60,6 +63,31 @@ class RunbookRAGPipeline:
         retrieval_mode: str = "hybrid",
     ) -> Dict[str, Any]:
         t0 = time.perf_counter()
+
+        if self.enable_guardrails:
+            sec = assess_query_security(question)
+            if not sec.is_safe:
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                answer_text = "Request blocked by security guardrails: unsafe or prompt-injection query detected."
+                telemetry = compute_telemetry(
+                    model_name=self.generator.model_name,
+                    prompt_version=prompt_version,
+                    prompt_text=question,
+                    response_text=answer_text,
+                    latency_ms=elapsed_ms,
+                )
+                return {
+                    "question": question,
+                    "answer": answer_text,
+                    "blocked": True,
+                    "security_reason": sec.reason,
+                    "ml_injection_prob": sec.ml_injection_prob,
+                    "retrieval_mode": retrieval_mode,
+                    "num_hits": 0,
+                    "citations": [],
+                    "telemetry": telemetry.to_dict(),
+                }
+
         hits = self.retriever.retrieve(
             query=question,
             top_k=top_k,
@@ -86,6 +114,9 @@ class RunbookRAGPipeline:
         return {
             "question": question,
             "answer": answer_text,
+            "blocked": False,
+            "security_reason": "ok",
+            "ml_injection_prob": assess_query_security(question).ml_injection_prob if self.enable_guardrails else 0.0,
             "retrieval_mode": retrieval_mode,
             "num_hits": len(hits),
             "citations": [
