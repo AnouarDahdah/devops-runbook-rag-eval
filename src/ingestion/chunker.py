@@ -1,7 +1,7 @@
-﻿from dataclasses import dataclass, asdict
+﻿from dataclasses import dataclass
 from pathlib import Path
 import re
-from typing import List, Dict, Any
+from typing import Dict, Any, List, Tuple
 
 
 @dataclass
@@ -10,39 +10,61 @@ class Chunk:
     text: str
     metadata: Dict[str, Any]
 
-    def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+
+def _fallback_parse_frontmatter(raw_yaml: str) -> Dict[str, Any]:
+    meta: Dict[str, Any] = {}
+    for line in raw_yaml.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        meta[k.strip()] = v.strip().strip('"').strip("'")
+    return meta
 
 
-def parse_markdown_with_frontmatter(raw_text: str) -> tuple[Dict[str, str], str]:
-    """Extract simple key: value frontmatter if delimited by '---' at the top."""
-    normalized = raw_text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").lstrip()
-    match = re.match(r"^---\s*\n(.*?)\n---\s*\n(.*)$", normalized, flags=re.DOTALL)
+def parse_frontmatter(markdown_text: str) -> Tuple[Dict[str, Any], str]:
+    """
+    Extracts YAML frontmatter enclosed in leading `---` fences using PyYAML when
+    available, falling back to a lightweight line parser otherwise.
+    """
+    match = re.match(r"^---\s*\r?\n(.*?)\r?\n---\s*\r?\n?(.*)$", markdown_text, flags=re.DOTALL)
     if not match:
-        return {}, normalized.strip()
+        return {}, markdown_text
 
-    meta: Dict[str, str] = {}
-    for line in match.group(1).splitlines():
-        if ":" in line:
-            key, val = line.split(":", 1)
-            meta[key.strip()] = val.strip().strip('"').strip("'")
-    return meta, match.group(2).strip()
+    raw_yaml, body = match.group(1), match.group(2)
+    try:
+        import yaml
+
+        parsed = yaml.safe_load(raw_yaml)
+        if isinstance(parsed, dict):
+            return parsed, body
+        return {}, body
+    except ImportError:
+        return _fallback_parse_frontmatter(raw_yaml), body
+    except Exception:
+        return _fallback_parse_frontmatter(raw_yaml), body
 
 
-def chunk_runbook(
+def chunk_markdown_document(
     file_path: Path,
-    max_chars: int = 600,
-    overlap_chars: int = 80,
+    max_chars: int = 900,
+    overlap_chars: int = 120,
 ) -> List[Chunk]:
-    """
-    Split a runbook by markdown sections ('## ') first so operational steps stay together,
-    then split oversized sections with character overlap.
-    """
     raw_text = file_path.read_text(encoding="utf-8")
-    doc_meta, body = parse_markdown_with_frontmatter(raw_text)
-    doc_id = doc_meta.get("doc_id", file_path.stem)
+    frontmatter, body = parse_frontmatter(raw_text)
 
-    sections = re.split(r"(?m)^(?=##\s+)", body)
+    base_meta: Dict[str, Any] = {
+        "doc_id": frontmatter.get("doc_id", file_path.stem),
+        "service": frontmatter.get("service", "general"),
+        "severity": frontmatter.get("severity", "medium"),
+        "owner": frontmatter.get("owner", "platform-team"),
+        "source_file": file_path.name,
+    }
+    for k, v in frontmatter.items():
+        if k not in base_meta:
+            base_meta[k] = v
+
+    sections = re.split(r"(?m)^##\s+", body.strip())
     chunks: List[Chunk] = []
     idx = 0
 
@@ -50,51 +72,37 @@ def chunk_runbook(
         sec = sec.strip()
         if not sec:
             continue
+        lines = sec.splitlines()
+        heading = lines[0].strip() if lines else "overview"
+        content = "\n".join(lines[1:]).strip() if len(lines) > 1 else sec
+        if not content:
+            content = heading
 
-        heading_match = re.match(r"^##\s+(.+)$", sec.splitlines()[0])
-        section_name = heading_match.group(1).strip() if heading_match else "overview"
-
-        if len(sec) <= max_chars:
-            chunks.append(
-                Chunk(
-                    chunk_id=f"{doc_id}-c{idx}",
-                    text=sec,
-                    metadata={
-                        **doc_meta,
-                        "source_file": file_path.name,
-                        "section": section_name,
-                        "char_start": 0,
-                    },
-                )
-            )
-            idx += 1
-        else:
-            step = max(1, max_chars - overlap_chars)
-            for start in range(0, len(sec), step):
-                part = sec[start : start + max_chars].strip()
-                if not part:
-                    continue
-                chunks.append(
-                    Chunk(
-                        chunk_id=f"{doc_id}-c{idx}",
-                        text=part,
-                        metadata={
-                            **doc_meta,
-                            "source_file": file_path.name,
-                            "section": section_name,
-                            "char_start": start,
-                        },
-                    )
-                )
+        step = max(1, max_chars - overlap_chars)
+        start = 0
+        while start < len(content):
+            piece = content[start : start + max_chars].strip()
+            if piece:
+                chunk_meta = dict(base_meta)
+                chunk_meta["section"] = heading
+                chunk_id = f"{base_meta['doc_id']}::c{idx:02d}"
+                chunks.append(Chunk(chunk_id=chunk_id, text=piece, metadata=chunk_meta))
                 idx += 1
-                if start + max_chars >= len(sec):
-                    break
+            start += step
 
     return chunks
 
 
-def load_runbooks_from_dir(docs_dir: Path) -> List[Chunk]:
+def load_runbooks_from_dir(
+    docs_dir: Path,
+    max_chars: int = 900,
+    overlap_chars: int = 120,
+) -> List[Chunk]:
+    if not docs_dir.exists():
+        return []
     all_chunks: List[Chunk] = []
     for md_file in sorted(docs_dir.glob("*.md")):
-        all_chunks.extend(chunk_runbook(md_file))
+        all_chunks.extend(
+            chunk_markdown_document(md_file, max_chars=max_chars, overlap_chars=overlap_chars)
+        )
     return all_chunks
