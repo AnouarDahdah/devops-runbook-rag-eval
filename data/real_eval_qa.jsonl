@@ -1,0 +1,2 @@
+{"id": "syn-unans-001", "question_type": "unanswerable", "question": "How do I configure AWS S3 Lifecycle Intelligent-Tiering for cold archives?", "expected_chunk_id": null, "expected_service": "kubernetes", "expected_severity": null, "ground_truth_snippet": ""}
+{"id": "syn-unans-002", "question_type": "unanswerable", "question": "What is the escalation runbook for a Redis cluster split-brain incident?", "expected_chunk_id": null, "expected_service": "postgresql", "expected_severity": null, "ground_truth_snippet": ""}
