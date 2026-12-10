@@ -10,6 +10,10 @@ jobs:
   test-and-eval:
     runs-on: ubuntu-latest
 
+    env:
+      PYTHONPATH: .
+      MPLBACKEND: Agg
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -26,7 +30,7 @@ jobs:
           pip install -r requirements.txt matplotlib scikit-learn pytest
 
       - name: Run unit and integration tests
-        run: pytest -v
+        run: python -m pytest -v
 
       - name: Run CLI evaluation and generate charts
         run: python -m src.cli eval
