@@ -1,7 +1,9 @@
 ﻿import time
 from typing import Dict, Any, Optional, List
 
+from src.ingestion.chunker import Chunk
 from src.ingestion.vector_store import RunbookVectorStore
+from src.retrieval_llm.hybrid_retriever import HybridRunbookRetriever
 from src.retrieval_llm.prompts import build_prompt
 from src.telemetry.cost_tracker import compute_telemetry
 
@@ -41,9 +43,11 @@ class RunbookRAGPipeline:
     def __init__(
         self,
         vector_store: RunbookVectorStore,
+        chunks: Optional[List[Chunk]] = None,
         model_name: str = "mock-haiku-equivalent",
     ):
         self.vector_store = vector_store
+        self.retriever = HybridRunbookRetriever(vector_store=vector_store, chunks=chunks or [])
         self.generator = MockGroundedGenerator(model_name=model_name)
 
     def ask(
@@ -53,13 +57,15 @@ class RunbookRAGPipeline:
         top_k: int = 2,
         service: Optional[str] = None,
         severity: Optional[str] = None,
+        retrieval_mode: str = "hybrid",
     ) -> Dict[str, Any]:
         t0 = time.perf_counter()
-        hits = self.vector_store.search(
+        hits = self.retriever.retrieve(
             query=question,
             top_k=top_k,
             service=service,
             severity=severity,
+            mode=retrieval_mode,
         )
         prompt_text = build_prompt(prompt_version=prompt_version, question=question, hits=hits)
         answer_text = self.generator.generate(
@@ -80,6 +86,7 @@ class RunbookRAGPipeline:
         return {
             "question": question,
             "answer": answer_text,
+            "retrieval_mode": retrieval_mode,
             "num_hits": len(hits),
             "citations": [
                 {"chunk_id": h["chunk_id"], "section": h["section"], "score": h["score"]}
