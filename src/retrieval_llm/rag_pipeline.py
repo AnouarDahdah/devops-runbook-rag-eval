@@ -1,5 +1,6 @@
-﻿import time
-from typing import Dict, Any, Optional, List
+﻿import re
+import time
+from typing import Any, Dict, List, Optional
 
 from src.ingestion.chunker import Chunk
 from src.ingestion.vector_store import RunbookVectorStore
@@ -9,10 +10,30 @@ from src.retrieval_llm.prompts import build_prompt
 from src.telemetry.cost_tracker import compute_telemetry
 
 
+def _clean_snippet(text: str, max_chars: int = 240) -> str:
+    """Extract meaningful non-heading lines and trim cleanly near a word boundary."""
+    lines = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or re.match(r"^#+\s+", line):
+            continue
+        lines.append(line)
+
+    cleaned = " ".join(" ".join(lines).split())
+    if not cleaned:
+        cleaned = " ".join(text.split())
+
+    if len(cleaned) <= max_chars:
+        return cleaned
+
+    cut = cleaned[:max_chars].rsplit(" ", 1)[0].strip()
+    return (cut or cleaned[:max_chars].strip()) + "..."
+
+
 class MockGroundedGenerator:
     """
-    Zero-API-key generator that synthesizes an answer from retrieved runbook chunks.
-    Simulates stricter, citation-aware behavior when prompt_version uses 'v2_grounded_strict'.
+    Zero-API-key generator that synthesizes a cleaner, non-truncated answer
+    from retrieved runbook chunks.
     """
 
     def __init__(self, model_name: str = "mock-haiku-equivalent"):
@@ -22,22 +43,27 @@ class MockGroundedGenerator:
         if not hits:
             return "Insufficient runbook context found to answer this question safely."
 
-        top_lines: List[str] = []
+        points: List[str] = []
         for h in hits[:2]:
             chunk_id = h.get("chunk_id", "unknown")
-            section = h.get("section", "unknown")
-            snippet = " ".join(h.get("text", "").split())[:220]
+            section = h.get("section", "unknown").lstrip("#").strip()
+            snippet = _clean_snippet(h.get("text", ""), max_chars=240)
+            if not snippet:
+                continue
             if prompt_version == "v2_grounded_strict":
-                top_lines.append(f"- [{chunk_id} | {section}]: {snippet}")
+                points.append(f"- [{chunk_id} | {section}] {snippet}")
             else:
-                top_lines.append(f"- {snippet}")
+                points.append(f"- {snippet}")
 
-        header = (
-            f"Grounded summary for '{question}':"
-            if prompt_version == "v2_grounded_strict"
-            else f"Summary for '{question}':"
-        )
-        return header + "\n" + "\n".join(top_lines)
+        if not points:
+            return "Insufficient runbook context found to answer this question safely."
+
+        if prompt_version == "v2_grounded_strict":
+            header = f"Grounded runbook guidance for: {question}"
+        else:
+            header = f"Summary for: {question}"
+
+        return header + "\n" + "\n".join(points)
 
 
 class RunbookRAGPipeline:
