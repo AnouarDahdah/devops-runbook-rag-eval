@@ -3,3 +3,6 @@ pandas>=2.1.0
 qdrant-client>=1.19.0
 scikit-learn
 matplotlib
+
+fastapi
+httpx
