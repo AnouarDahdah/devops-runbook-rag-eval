@@ -1,4 +1,3 @@
-@'
 # DevOps Runbook RAG Evaluation & Cost Telemetry Lab
 
 An end-to-end **Retrieval-Augmented Generation (RAG)** prototype, evaluation harness, security guardrail suite, and FinOps cost-reporting lab built around IT/DevOps incident runbooks (such as Kubernetes `CrashLoopBackOff`, PostgreSQL/RDS connection exhaustion, Nginx, S3, and Lambda workflows). Designed to run locally at **$0 cost** with zero external API keys required, while providing pluggable interfaces for **FastAPI**, **AWS Lambda (`dry_run`)**, **Pinecone**, **Qdrant**, and **AWS (`boto3`)** integrations.
