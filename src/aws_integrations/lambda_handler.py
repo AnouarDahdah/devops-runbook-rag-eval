@@ -1,65 +1,101 @@
 ﻿import json
-from pathlib import Path
-from typing import Any, Dict
+import os
+from typing import Any
 
-from src.aws_integrations.aws_clients import AWSGenAIClient
-from src.ingestion.chunker import load_runbooks_from_dir
-from src.ingestion.vector_store import RunbookVectorStore
-from src.retrieval_llm.rag_pipeline import RunbookRAGPipeline
+from src.rag.ingest_dataset_example import _simple_embedding, ingest_runbooks_dataset
+from src.rag.pinecone_store import PineconeRunbookStore
 
 
-def lambda_handler(event: Dict[str, Any], context: Any = None) -> Dict[str, Any]:
-    """
-    Thin serverless entry point that parses an incoming JSON or API-like event
-    and runs RunbookRAGPipeline in zero-cost local/dry-run mode by default.
-    """
-    body = event.get("body", event) if isinstance(event, dict) else {}
-    if isinstance(body, str):
+def _default_runbooks() -> list[dict[str, Any]]:
+    return [
+        {
+            "doc_id": "runbook_nginx",
+            "section": "502_bad_gateway",
+            "text": "Check upstream health and proxy_read_timeout when HTTP 502 occurs.",
+        },
+        {
+            "doc_id": "runbook_s3",
+            "section": "public_access_block",
+            "text": "Enable S3 block public access and server-side encryption for artifacts.",
+        },
+        {
+            "doc_id": "runbook_lambda",
+            "section": "dry_run_handler",
+            "text": "Test Lambda event handler locally in dry_run mode before AWS deployment.",
+        },
+        {
+            "doc_id": "runbook_rds",
+            "section": "connection_exhaustion",
+            "text": "Increase connection pooling, check idle timeouts, and scale read replicas for RDS exhaustion.",
+        },
+    ]
+
+
+def lambda_handler(event: dict[str, Any] | None, context: Any = None) -> dict[str, Any]:
+    _ = context
+    payload = event or {}
+    if isinstance(payload.get("body"), str):
         try:
-            body = json.loads(body)
+            payload = json.loads(payload["body"])
         except json.JSONDecodeError:
             return {
                 "statusCode": 400,
-                "headers": {"Content-Type": "application/json"},
-                "body": json.dumps({"error": "Invalid JSON body"}),
+                "body": json.dumps({"blocked": True, "error": "Invalid JSON body"}),
             }
 
-    question = (body or {}).get("question", "")
-    if not isinstance(question, str) or not question.strip():
+    question = str(payload.get("question", "")).strip()
+    if not question:
         return {
             "statusCode": 400,
-            "headers": {"Content-Type": "application/json"},
-            "body": json.dumps({"error": "Missing 'question' field"}),
+            "body": json.dumps({"blocked": True, "error": "Field 'question' is required"}),
         }
 
-    prompt_version = (body or {}).get("prompt_version", "v2_grounded_strict")
-    top_k = int((body or {}).get("top_k", 2))
-    dry_run = bool((body or {}).get("dry_run", True))
+    top_k = int(payload.get("top_k", 2))
+    metadata_filter = payload.get("metadata_filter")
+    dim = int(payload.get("dimension", 8))
 
-    chunks = load_runbooks_from_dir(Path("data/sample_docs"))
-    store = RunbookVectorStore(path=":memory:")
-    try:
-        store.index_chunks(chunks)
-        rag = RunbookRAGPipeline(vector_store=store, chunks=chunks, enable_guardrails=True)
-        result = rag.ask(question=question, prompt_version=prompt_version, top_k=top_k)
+    req_dry_run = payload.get("dry_run")
+    if isinstance(req_dry_run, bool):
+        dry_run = req_dry_run
+    else:
+        env_dry = os.getenv("PINECONE_DRY_RUN", "true").strip().lower()
+        dry_run = env_dry in {"1", "true", "yes"} or not bool(os.getenv("PINECONE_API_KEY", ""))
 
-        aws_client = AWSGenAIClient(region="eu-central-1", dry_run=dry_run)
-        aws_preview = aws_client.converse(
-            prompt=f"Question: {question}\nContext:\n{result['answer']}",
-            system_prompt="Answer strictly from runbook context.",
-            max_tokens=150,
-        )
-        result["aws_converse_preview"] = {
-            "mode": aws_preview.mode,
-            "model_id": aws_preview.model_id,
-            "region": aws_preview.region,
-            "input_tokens": aws_preview.input_tokens,
-            "output_tokens": aws_preview.output_tokens,
-        }
-        return {
-            "statusCode": 200,
-            "headers": {"Content-Type": "application/json"},
-            "body": json.dumps(result),
-        }
-    finally:
-        store.close()
+    mode_label = "dry_run" if dry_run else "pinecone"
+
+    store = PineconeRunbookStore(
+        index_name=os.getenv("PINECONE_INDEX_NAME", "devops-runbook-rag"),
+        dimension=dim,
+        region=os.getenv("AWS_REGION", "eu-central-1"),
+        dry_run=dry_run,
+    )
+    ingest_runbooks_dataset(_default_runbooks(), store=store, dim=dim)
+
+    q_vec = _simple_embedding(question, dim=dim)
+    hits = store.query(
+        query_vector=q_vec,
+        top_k=top_k,
+        metadata_filter=metadata_filter if isinstance(metadata_filter, dict) else None,
+    )
+
+    top_text = hits[0]["text"] if hits else "No matching runbook found."
+    citations = [h["chunk_id"] for h in hits]
+
+    return {
+        "statusCode": 200,
+        "body": json.dumps(
+            {
+                "blocked": False,
+                "mode": mode_label,
+                "question": question,
+                "answer": top_text,
+                "citations": citations,
+                "matches": hits,
+                "aws_converse_preview": {
+                    "mode": mode_label,
+                    "region": os.getenv("AWS_REGION", "eu-central-1"),
+                    "top_k": top_k,
+                },
+            }
+        ),
+    }
